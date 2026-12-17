@@ -39,7 +39,15 @@ python firmware/get_amss20.py --file "D:\path\to\ezif.bin" --push
 37d409044902fb5e4eb47aff5c543adb0dfd6a56e4e38ff723feb823bc8b522f
 ```
 
-## 在手机上获取（Termux，不需要电脑）
+## 在手机上获取（不需要电脑）
+
+**方式一：安装「K90 固件获取」App（推荐）**
+
+1. 从 Releases 下载 `annibale-AirDrop-firmware-fetcher.apk` 并安装（Android 13 及以上，不需要 root）。
+2. 打开 App，点“开始获取固件”，等待显示“已保存到 Download/s24u-amss20.bin”。
+3. App 与电脑版使用相同的三星官方 FUS 获取和 SHA-256 校验，不包含固件；之后去 KernelSU / SukiSU 安装模块即可。
+
+**方式二：Termux**
 
 1. 从 F-Droid 安装 Termux，打开后运行 `pkg install python` 和 `termux-setup-storage`，按提示允许访问文件。
 2. 把 `annibale-AirDrop-firmware-tools.zip` 下载到手机的 Download 文件夹。
@@ -51,7 +59,7 @@ python firmware/get_amss20.py --file "D:\path\to\ezif.bin" --push
    sh fw/firmware/termux-get-firmware.sh
    ```
 
-固件会保存到 `/sdcard/Download/s24u-amss20.bin`，之后在 KernelSU / SukiSU 里安装模块即可自动导入。脚本使用与电脑版相同的官方 FUS 获取和 SHA-256 校验，可以用 `-o 路径` 指定输出位置。
+固件会保存到 `/sdcard/Download/s24u-amss20.bin`，之后在 KernelSU / SukiSU 里安装模块即可自动导入。Termux 脚本与电脑版使用相同的官方 FUS 获取和 SHA-256 校验，可以用 `-o 路径` 指定输出位置。
 
 ## 安装与升级
 

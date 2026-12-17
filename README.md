@@ -17,9 +17,15 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 移植。KernelSU 模块提�
 
 同页还有一个 `K90-AirDrop-merged-v0.4.8.apk`，它已经包含在模块 ZIP 里，普通安装不用单独下载。
 
-### 第 2 步：把固件送到手机（下面两种方法选一种）
+### 第 2 步：把固件送到手机（下面三种方法选一种，推荐方法 A）
 
-**方法 A：用电脑**
+**方法 A：安装「K90 固件获取」App（最简单，推荐）**
+
+1. 从 Releases 下载 `annibale-AirDrop-firmware-fetcher.apk`，在手机上安装并打开。
+2. 点“开始获取固件”，等它显示“已保存到 Download/s24u-amss20.bin”。只需要手机和网络，不需要电脑，也不需要 root。
+3. 然后直接做第 3 步刷模块。
+
+**方法 B：用电脑**
 
 1. 电脑装好 Python 3.8 或更高版本；要自动把固件推送到手机时，还需要 ADB（Android platform-tools）。手机打开“USB 调试”并连上电脑。
 2. 解压 `annibale-AirDrop-firmware-tools.zip`，在解压出来的文件夹里打开 PowerShell，运行：
@@ -37,7 +43,7 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 移植。KernelSU 模块提�
 
    或者去掉 `--push` 运行，生成 `s24u-amss20.bin` 后自己复制到手机的 Download 文件夹。
 
-**方法 B：没有电脑，用手机 + Termux**
+**方法 C：手机 + Termux**
 
 1. 在手机上安装 Termux（建议从 F-Droid 安装）。打开后运行：
 
