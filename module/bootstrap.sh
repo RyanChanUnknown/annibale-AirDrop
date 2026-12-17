@@ -14,7 +14,9 @@ case "$pid" in
  *) if grep -zaq "$moddir/supervisor.sh" "/proc/$pid/cmdline" 2>/dev/null; then echo NATIVE_SUPERVISOR_ALREADY_RUNNING; exit 0; fi ;;
 esac
 . "$moddir/verify.sh"
-if test -e "$root/state/saved.env"; then sh "$root/radio.sh" restore 6>&-; fi
+# Legacy state from the old exclusive backend is not used any more; after a
+# reboot the stock WLAN driver/firmware are active.
+rm -f "$root/state/saved.env"
 rm -f "$root/state/boot-approved" "$root/state/page-active" "$root/background-receive.enabled"
 if ! KSU=true BOOTMODE=true verify_package "$moddir" >"$root/state/boot-guard.log" 2>&1; then
  cat "$root/state/boot-guard.log"

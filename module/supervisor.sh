@@ -5,6 +5,7 @@ root=/data/adb/annibale-xos
 state=$root/state
 radio=$root/radio.sh
 ksud=/data/adb/ksu/bin/ksud
+bb=/data/adb/ksu/bin/busybox
 rule='platform_app_36 default_android_service service_manager { find }'
 bridge=
 applied=0
@@ -14,6 +15,12 @@ cleanup() {
  trap - EXIT TERM INT HUP
  set +e
  echo "SUPERVISOR_EXIT stage=$stage rc=$exit_rc"
+ printf '%s\n' k90_airdrop > /sys/power/wake_unlock 2>/dev/null || true
+ touch "$state/stop-watch"
+ if test -r "$state/receive-watch.pid"; then kill "$(cat "$state/receive-watch.pid")" 2>/dev/null; fi
+ rm -f "$state/receive-watch.pid" "$state/discover.active"
+ am start-foreground-service -a com.miui.mishare.action.AIRDROP_FORCE_STOP_DISCOVER -n com.miui.mishare.connectivity/.MiShareService >/dev/null 2>&1
+ am stopservice -n com.miui.mishare.connectivity/.MiShareService >/dev/null 2>&1
  if test -n "$bridge"; then kill "$bridge" 2>/dev/null; wait "$bridge" 2>/dev/null; fi
  policy_rc=0
  if test "$applied" = 1; then
@@ -21,20 +28,20 @@ cleanup() {
   policy_rc=$?
   echo "POLICY_REVERT rc=$policy_rc"
  fi
- restore_rc=1
- for i in $(seq 1 30); do
-  sh "$radio" restore
-  restore_rc=$?
-  if test "$restore_rc" = 0; then break; fi
-  echo "RESTORE_RETRY attempt=$i rc=$restore_rc"
-  sleep 1
+ quiesce_rc=1
+ for i in $(seq 1 10); do
+  sh "$radio" quiesce
+  quiesce_rc=$?
+  if test "$quiesce_rc" = 0; then break; fi
+  echo "QUIESCE_RETRY attempt=$i rc=$quiesce_rc"
+  sleep 0.5
  done
- if test "$restore_rc" != 0; then echo RESTORE_FAILED >&2; fi
- if test "$exit_rc" = 0 && { test "$restore_rc" != 0 || test "$policy_rc" != 0; }; then exit_rc=1; fi
- printf 'stage=%s rc=%s restore_rc=%s policy_rc=%s\n' "$stage" "$exit_rc" "$restore_rc" "$policy_rc" > "$state/supervisor.result"
+ if test "$quiesce_rc" != 0; then echo QUIESCE_FAILED >&2; fi
+ if test "$exit_rc" = 0 && { test "$quiesce_rc" != 0 || test "$policy_rc" != 0; }; then exit_rc=1; fi
+ printf 'stage=%s rc=%s quiesce_rc=%s policy_rc=%s\n' "$stage" "$exit_rc" "$quiesce_rc" "$policy_rc" > "$state/supervisor.result"
  echo "$exit_rc" > "$state/supervisor.exit"
  rm -f "$state/supervisor.pid"
- echo "SUPERVISOR_DONE rc=$exit_rc restore_rc=$restore_rc policy_rc=$policy_rc"
+ echo "SUPERVISOR_DONE rc=$exit_rc quiesce_rc=$quiesce_rc policy_rc=$policy_rc"
  exit "$exit_rc"
 }
 trap cleanup EXIT
@@ -53,7 +60,7 @@ test "$(getenforce)" = Enforcing
 echo "STEP_OK $stage"
 step sepolicy_check_allow "$ksud" sepolicy check "allow $rule"
 step sepolicy_check_deny "$ksud" sepolicy check "deny $rule"
-step radio_idle sh "$radio" idle
+step radio_prepare sh "$radio" prepare
 stage=bridge_registration
 echo "STEP_BEGIN $stage"
 CLASSPATH="$root/xos-bridge.zip" XOS_RADIO_SCRIPT="$moddir/bridge-radio.sh" app_process /system/bin XosBridge "$uid" &
@@ -67,6 +74,11 @@ service check com.domestic.xoscomm.IDomesticXOsComm/default | grep -q ': found$'
 echo "STEP_OK $stage pid=$bridge"
 applied=1
 step sepolicy_apply "$ksud" sepolicy patch "allow $rule"
+rm -f "$state/stop-watch" "$state/discover.active"
+: > "$state/receive-watch.log"
+"$bb" setsid /system/bin/sh "$moddir/receive-watch.sh" </dev/null >>"$state/receive-watch.log" 2>&1 &
+echo $! > "$state/receive-watch.pid"
+echo "STEP_OK receive_watch pid=$(cat "$state/receive-watch.pid")"
 stage=running
 echo SUPERVISOR_READY
 while test ! -e "$state/stop-supervisor" && test ! -e "$moddir/disable" && test ! -e "$moddir/remove"; do

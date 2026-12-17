@@ -1,0 +1,2 @@
+cc4e65d2c68232783dddd748908f95fedae5064c62d233e7dfdca17a07b04c52  K90-AirDrop-merged-v0.4.8.apk
+9662226ed6681c1792fa19441df7887edf10b24ef46dbb0862053b3530a45b4b  annibale-AirDrop-KernelSU-v0.4.5-coex-4.0.7-keepawake.zip

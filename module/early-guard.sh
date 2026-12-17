@@ -1,6 +1,6 @@
 #!/system/bin/sh
 early_guard() {
- for field in 'ro.product.device=annibale' 'ro.product.model=2510DRK44C' 'ro.soc.model=SM8750' 'ro.board.platform=sun' 'ro.build.version.sdk=37' 'ro.build.version.incremental=OS4.0.5.0.XPKCNXM'; do
+ for field in 'ro.product.device=annibale' 'ro.product.model=2510DRK44C' 'ro.soc.model=SM8750' 'ro.board.platform=sun' 'ro.build.version.sdk=37' 'ro.build.version.incremental=OS4.0.7.0.XPKCNXM'; do
   key=$(printf '%s' "$field" | cut -d= -f1)
   expected=$(printf '%s' "$field" | cut -d= -f2-)
   actual=$(getprop "$key")

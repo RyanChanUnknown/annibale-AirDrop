@@ -1,531 +1,546 @@
 #!/system/bin/sh
-# Audited high-speed (EZIF + dynamic multi-peer HW TX A-MPDU + VHT80 2SS MCS9 SGI80 + A-MSDU + RX BA win=256) xos0 backend for native MIShare.
-set -eu
+# K90 AirDrop coexisting backend.
+#
+# prepare      (once per boot, before XosBridge starts): swap in the patched
+#              coexisting WLAN driver + candidate firmware, restore Wi-Fi,
+#              publish the Wonder provider and keep it resident.
+# awdl-start   (Xiaomi Share session begin): lazily initialize Wonder/AWDL on
+#              the first session of this boot, then start owly/xos0.
+# awdl-stop    (session release): keep owly/xos0 alive. Stopping owly lets
+#              Wonder see its physical device go down and unbind the provider;
+#              a later awdl-start then fails with "provider not published"
+#              until reboot. Keeping the XOS session resident makes off->on
+#              reuse reliable; only receive/advertising/session state stops.
+# quiesce      supervisor shutdown: stop owly and routes (provider remains).
+# restore      alias for quiesce (a live driver swap back to stock is avoided
+#              because after a coex session the stock driver may not associate
+#              until the next reboot).
+set -u
 
 R=/data/adb/annibale-xos
 STATE=$R/state
 RADIO=$R/radio
 NATIVE=$R/native
-BB=""
-for cand in /data/adb/ksu/bin/busybox /data/adb/ap/bin/busybox /data/adb/magisk/busybox; do
- if test -x "$cand"; then BB="$cand"; break; fi
-done
-test -n "$BB"
+BB=/data/adb/ksu/bin/busybox
 W=/sys/module/qca_cld3_kiwi_v2
 AMSS=/vendor/firmware_mnt/image/kiwi/amss20.bin
 STOCK=/vendor_dlkm/lib/modules/qca_cld3_kiwi_v2.ko
 PCI=/sys/bus/pci/devices/0000:01:00.0/power/control
+CAND=37d409044902fb5e4eb47aff5c543adb0dfd6a56e4e38ff723feb823bc8b522f
 ORIG=3044b0b5452b8b42405705121332ecb7f23ff1c63c519472d2f87f5abd92e359
-CANDIDATE=37d409044902fb5e4eb47aff5c543adb0dfd6a56e4e38ff723feb823bc8b522f
-NOTE=15fbb8dbfc784cd555c610835fea5eb8a2d229b35a69b68ba96e418e5edec966
-TABLE=10074
+STOCK_HASH=0da71e2b38336c65a7a6f6ff1908b2c962d0269d245d24ec5c11d9d14d31ae81
 IFACE=xos0
+TABLE=10074
+LOG=$STATE/coex.log
 
-test "$(id -u)" = 0
-test "$(getprop ro.product.device)" = annibale
-test "$(getprop ro.build.version.incremental)" = OS4.0.5.0.XPKCNXM
-if test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"; then
- exec "$BB" nsenter -t 1 -m /system/bin/sh "$R/radio.sh" "$@"
-fi
+mkdir -p "$STATE" "$NATIVE" "$RADIO"
 umask 077
-mkdir -p "$STATE" "$NATIVE"
-exec 9>"$STATE/radio.lock"
-"$BB" flock -n 9 9>&9
 
-bounded() { "$BB" timeout -s TERM -k 2 25 "$@" 9>&-; }
-check() { echo "$1  $2" | sha256sum -c -; }
+if test "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)"; then
+  exec "$BB" nsenter -t 1 -m /system/bin/sh "$0" "$@"
+fi
 
-setstate() {
- echo "$1" > "$STATE/status"
- echo "$1" > "$NATIVE/status"
- echo "RADIO_STATE=$1"
- case "$1" in
-  ENTERING|XOS_READY) setprop sys.xos.exclusive 1 ;;
-  STOCK_RESTORED|IDLE_READY) setprop sys.xos.exclusive 0 ;;
- esac
+log() {
+  ts=$(date +%H:%M:%S)
+  echo "$ts $*"
+  printf '%s %s\n' "$ts" "$*" >>"$LOG"
 }
 
-wait_wifi() {
- if test "$(settings get global wifi_on)" != 1; then return 0; fi
- for i in $(seq 1 15); do
-  if cmd wifi status 2>/dev/null | grep -q 'Wifi is connected to'; then
-   echo WIFI_CONNECTED
-   return 0
-  fi
-  if test "$i" = 2 || test "$i" = 8; then
-   cmd wifi start-scan >/dev/null 2>&1 || true
-  fi
-  sleep 1
- done
- echo WIFI_RECONNECT_RETRY_CYCLE
- cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || true
- for i in $(seq 1 10); do
-  if cmd wifi status 2>/dev/null | grep -q 'Wifi is disabled'; then break; fi
-  sleep 0.5
- done
- sleep 2
- cmd wifi set-wifi-enabled enabled >/dev/null 2>&1 || true
- sleep 2
- cmd wifi start-scan >/dev/null 2>&1 || true
- for i in $(seq 1 20); do
-  if cmd wifi status 2>/dev/null | grep -q 'Wifi is connected to'; then
-   echo WIFI_CONNECTED
-   return 0
-  fi
-  if test "$i" = 8; then
-   cmd wifi start-scan >/dev/null 2>&1 || true
-  fi
-  sleep 1
- done
- echo WIFI_RECONNECT_TIMEOUT
- return 1
-}
-
-stock_environment() {
- test ! -e "$NATIVE/saved.env"
- test ! -e /sys/module/wonder
- test ! -e /sys/module/houji_wonder_bridge
- test ! -e /sys/class/net/wonder0
- test ! -e /sys/class/net/wondertap0
- test ! -e /sys/class/net/owly0
- test ! -e /sys/class/net/"$IFACE"
- check "$ORIG" "$AMSS"
-}
-
-stock_files() {
- stock_environment
- check "$NOTE" "$W/notes/.note.gnu.build-id"
+setstatus() {
+  printf '%s\n' "$1" >"$STATE/status"
+  printf '%s\n' "$1" >"$NATIVE/status"
 }
 
 boot_id() { cat /proc/sys/kernel/random/boot_id; }
+state_get() { sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1; }
+param() { cat "$W/parameters/$1" 2>/dev/null | head -n 1; }
+hash_check() { echo "$1  $2" | sha256sum -c - >/dev/null 2>&1; }
 
-load_idle() {
- test ! -e "$STATE/saved.env"
- if test "$(cat "$STATE/idle.boot" 2>/dev/null || true)" = "$(boot_id)" &&
-    test -d /sys/module/houji_wonder_bridge &&
-    test "$(cat /proc/sys/net/wonder/wonder_enable 2>/dev/null || true)" = 1; then
-  setstate IDLE_READY
-  return
- fi
- stock_files
- (cd "$R" && sha256sum -c installation.sha256)
- bounded insmod "$RADIO/houji_wonder_bridge.ko"
- if ! bounded insmod "$RADIO/wonder.ko" synthetic_provider=1; then
-  bounded rmmod houji_wonder_bridge
-  return 1
- fi
- if test "$(cat /proc/sys/net/wonder/wonder_enable 2>/dev/null || true)" != 1; then
-  bounded rmmod wonder
-  bounded rmmod houji_wonder_bridge
-  return 1
- fi
- boot_id > "$STATE/idle.boot"
- setstate IDLE_READY
-}
-
-unload_idle() {
- if test "$(cat "$STATE/idle.boot" 2>/dev/null || true)" != "$(boot_id)"; then
-  return 0
- fi
- if test -d /sys/module/wonder; then bounded rmmod wonder; fi
- if test -d /sys/module/houji_wonder_bridge; then bounded rmmod houji_wonder_bridge; fi
- rm "$STATE/idle.boot"
-}
-
+# ---------------------------------------------------------------------------
+# xos0 routing (same rules the previously validated exclusive backend used)
+# ---------------------------------------------------------------------------
 clean_routes() {
- for priority in 10980 10981 10982; do
-  while ip -6 rule del priority "$priority" 2>/dev/null; do :; done
- done
- ip -6 route flush table "$TABLE" 2>/dev/null || true
+  for priority in 10980 10981 10982; do
+    while ip -6 rule del priority "$priority" 2>/dev/null; do :; done
+  done
+  ip -6 route flush table "$TABLE" 2>/dev/null || true
 }
 
 ensure_rule() {
- prio="$1"
- pattern="$2"
- shift 2
- matches=$(printf '%s\n' "$rules_dump" | grep -cE "^$prio:[[:space:]]+$pattern[[:space:]]*$" || true)
- total=$(printf '%s\n' "$rules_dump" | grep -cE "^$prio:[[:space:]]" || true)
- if test "$matches" = 1 && test "$total" = 1; then
-  return 0
- fi
- while ip -6 rule del priority "$prio" 2>/dev/null; do :; done
- ip -6 rule add priority "$prio" "$@"
+  prio="$1"
+  pattern="$2"
+  shift 2
+  matches=$(printf '%s\n' "$rules_dump" | grep -cE "^$prio:[[:space:]]+$pattern[[:space:]]*$" || true)
+  total=$(printf '%s\n' "$rules_dump" | grep -cE "^$prio:[[:space:]]" || true)
+  if test "$matches" = 1 && test "$total" = 1; then
+    return 0
+  fi
+  while ip -6 rule del priority "$prio" 2>/dev/null; do :; done
+  ip -6 rule add priority "$prio" "$@"
 }
 
 routes() {
- addr=$(ip -6 -o addr show dev "$IFACE" scope link 2>/dev/null | grep -vE 'tentative|dadfailed' | awk '$3=="inet6"{sub(/\/.*/, "", $4); print $4; exit}')
- case "$addr" in fe80:*) ;; *) return 1 ;; esac
- ip -6 route replace fe80::/64 dev "$IFACE" table "$TABLE"
- ip -6 route replace ff00::/8 dev "$IFACE" table "$TABLE"
- rules_dump=$(ip -6 rule show 2>/dev/null || true)
- ensure_rule 10980 "from all[[:space:]]+to fe80::/64[[:space:]]+oif $IFACE[[:space:]]+uidrange 0-0[[:space:]]+lookup $TABLE" to fe80::/64 oif "$IFACE" uidrange 0-0 lookup "$TABLE"
- ensure_rule 10981 "from all[[:space:]]+to ff00::/8[[:space:]]+oif $IFACE[[:space:]]+uidrange 0-0[[:space:]]+lookup $TABLE" to ff00::/8 oif "$IFACE" uidrange 0-0 lookup "$TABLE"
- ensure_rule 10982 "from $addr(/128)?[[:space:]]+lookup $TABLE" from "$addr/128" lookup "$TABLE"
+  addr=$(ip -6 -o addr show dev "$IFACE" scope link 2>/dev/null | grep -vE 'tentative|dadfailed' | awk '$3=="inet6"{sub(/\/.*/, "", $4); print $4; exit}')
+  case "$addr" in fe80:*) ;; *) return 1 ;; esac
+  ip -6 route replace fe80::/64 dev "$IFACE" table "$TABLE"
+  ip -6 route replace ff00::/8 dev "$IFACE" table "$TABLE"
+  rules_dump=$(ip -6 rule show 2>/dev/null || true)
+  ensure_rule 10980 "from all[[:space:]]+to fe80::/64[[:space:]]+oif $IFACE[[:space:]]+uidrange 0-0[[:space:]]+lookup $TABLE" to fe80::/64 oif "$IFACE" uidrange 0-0 lookup "$TABLE"
+  ensure_rule 10981 "from all[[:space:]]+to ff00::/8[[:space:]]+oif $IFACE[[:space:]]+uidrange 0-0[[:space:]]+lookup $TABLE" to ff00::/8 oif "$IFACE" uidrange 0-0 lookup "$TABLE"
+  ensure_rule 10982 "from $addr(/128)?[[:space:]]+lookup $TABLE" from "$addr/128" lookup "$TABLE"
 }
 
 runner_alive() {
- pid=$(cat "$STATE/runner.pid" 2>/dev/null || true)
- case "$pid" in ''|*[!0-9]*) return 1 ;; esac
- if ! kill -0 "$pid" 2>/dev/null; then return 1; fi
- tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "owly-xosd $IFACE "
+  pid=$(cat "$STATE/runner.pid" 2>/dev/null || true)
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  if ! kill -0 "$pid" 2>/dev/null; then return 1; fi
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "owly-xosd $IFACE "
 }
 
+# Stop owly/xos0. Never delete wonder0: the provider and Wonder session are
+# deliberately kept resident for the whole boot.
 stop_runner() {
- pid=$(cat "$STATE/runner.pid" 2>/dev/null || true)
- case "$pid" in
-  ''|*[!0-9]*) ;;
-  *)
-   if kill -0 "$pid" 2>/dev/null && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE "(owly-xosd|houji-owly-app) $IFACE "; then
-    kill -TERM "$pid" 2>/dev/null || true
-    for i in $(seq 1 15); do
-     if ! kill -0 "$pid" 2>/dev/null; then break; fi
-     sleep 0.2
-    done
-    if kill -0 "$pid" 2>/dev/null; then
-     kill -KILL "$pid" 2>/dev/null || true
-     sleep 0.5
-    fi
-   fi ;;
- esac
- rm -f "$STATE/runner.pid"
- for i in $(seq 1 15); do
-  if test ! -e "/sys/class/net/$IFACE"; then break; fi
-  sleep 0.2
- done
- test ! -e "/sys/class/net/$IFACE"
- if test -e /sys/class/net/wonder0; then iw dev wonder0 del 2>/dev/null || true; fi
- clean_routes
-}
-
-restore_service() {
- if test "$(getprop "init.svc.$1")" != "$2"; then
-  case "$2" in
-   running) start "$1" ;;
-   stopped) stop "$1" ;;
-   *) return 1 ;;
+  pid=$(cat "$STATE/runner.pid" 2>/dev/null || true)
+  case "$pid" in
+   ''|*[!0-9]*) ;;
+   *)
+    if kill -0 "$pid" 2>/dev/null && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -qE "(owly-xosd|houji-owly-app) $IFACE "; then
+      kill -TERM "$pid" 2>/dev/null || true
+      for i in $(seq 1 25); do
+        if ! kill -0 "$pid" 2>/dev/null; then break; fi
+        sleep 0.2
+      done
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -KILL "$pid" 2>/dev/null || true
+        sleep 0.3
+      fi
+    fi ;;
   esac
- fi
- for i in $(seq 1 12); do
-  if test "$(getprop "init.svc.$1")" = "$2"; then return 0; fi
-  sleep 1
- done
- return 1
-}
-
-restore_stock_settings() {
- echo "$saved_pci" > "$PCI"
- restore_service vendor.cnd "$saved_cnd"
- restore_service vendor.wifi_hal_legacy "$saved_hal"
- if test "$saved_hal" = running; then
-  for i in $(seq 1 16); do
-   if test -e /sys/class/net/wlan0; then break; fi
-   sleep 0.5
+  rm -f "$STATE/runner.pid"
+  for i in $(seq 1 30); do
+    if test ! -e "/sys/class/net/$IFACE"; then break; fi
+    sleep 0.1
   done
- fi
- setprop sys.xos.exclusive 0
- if test "$saved_scan" = 1; then
-  cmd wifi set-scan-always-available enabled
- else
-  cmd wifi set-scan-always-available disabled
- fi
- if test "${saved_wifi:-1}" = 1; then
-  cmd wifi set-wifi-enabled enabled
-  wait_wifi
- else
-  cmd wifi set-wifi-enabled disabled
- fi
- test "$(getprop init.svc.vendor.cnd)" = "$saved_cnd"
- test "$(getprop init.svc.vendor.wifi_hal_legacy)" = "$saved_hal"
- test "$(settings get global wifi_on)" = "${saved_wifi:-1}"
- test "$(settings get global wifi_scan_always_enabled)" = "$saved_scan"
- test "$(cat "$PCI")" = "$saved_pci"
-}
-
-snapshot() {
- test ! -e "$STATE/saved.env"
- case "$(getprop sys.xos.exclusive)" in ''|0) ;; *) return 1 ;; esac
- stock_files
- wifi=$(settings get global wifi_on)
- scan=$(settings get global wifi_scan_always_enabled)
- cnd=$(getprop init.svc.vendor.cnd)
- hal=$(getprop init.svc.vendor.wifi_hal_legacy)
- pci=$(cat "$PCI")
- case "$wifi" in 0|1) ;; *) return 1 ;; esac
- case "$scan" in 0|1) ;; *) return 1 ;; esac
- case "$cnd:$hal" in running:running|stopped:stopped|running:stopped|stopped:running) ;; *) return 1 ;; esac
- case "$pci" in auto|on) ;; *) return 1 ;; esac
- country=$(cmd wifi get-country-code | sed -n 's/^Wifi Country Code = \([A-Z][A-Z]\)$/\1/p')
- phy=$(iw dev wlan0 info 2>/dev/null | awk '$1 == "wiphy" { print $2 }')
- if test -n "$phy" && test -n "$country"; then
-  case "$phy" in ''|*[!0-9]*) return 1 ;; esac
-  iw phy "phy$phy" reg get > "$STATE/stock-reg.txt"
- elif test -s "$STATE/stock-reg.txt"; then
-  country=$(sed -n 's/^country \([A-Z][A-Z]\):.*/\1/p' "$STATE/stock-reg.txt" | head -n 1)
- else
-  return 1
- fi
- test -n "$country"
- grep -q "^country $country:" "$STATE/stock-reg.txt"
- awk '
-  {
-    rule=$0
-    gsub(/[()@,]/, " ", rule)
-    sub(/^[[:space:]]+/, "", rule)
-    split(rule, f, /[[:space:]]+/)
-    if (f[2] == "-" && f[1] + 0 <= 5735 && f[3] + 0 >= 5815 &&
-        f[4] + 0 >= 80 && $0 !~ /NO-IR|PASSIVE-SCAN|DFS/) allowed=1
-  }
-  END { exit !allowed }
- ' "$STATE/stock-reg.txt"
- umask 077
- printf 'saved_wifi=%s\nsaved_scan=%s\nsaved_cnd=%s\nsaved_hal=%s\nsaved_pci=%s\nsaved_boot=%s\n' \
-  "$wifi" "$scan" "$cnd" "$hal" "$pci" "$(cat /proc/sys/kernel/random/boot_id)" > "$STATE/snapshot.tmp"
- mv "$STATE/snapshot.tmp" "$STATE/saved.env"
- echo "REGULATORY_COUNTRY=$country WIDTH80_ALLOWED=yes"
-}
-
-capture_session_stats() {
- test -d "$W/parameters" || return 0
- (
-  umask 077
-  if test -s "$STATE/last-session-stats.txt"; then
-   cp "$STATE/last-session-stats.txt" "$STATE/prev-session-stats.txt" || true
+  if test -e "/sys/class/net/$IFACE"; then
+    log "stop_runner: $IFACE still exists after owly exit"
   fi
-  {
-   for p in pt_remote_rx_window pt_fw_caps pt_rate_stats pt_ampdu_peak pt_rx_msdu_stats pt_remote_peer_ctl pt_remote_peer_stats pt_tx_stats pt_hdd_tx_stats pt_tx_observe; do
-    if test -r "$W/parameters/$p"; then
-     printf '== %s ==\n' "$p"
-     cat "$W/parameters/$p" || true
-     printf '\n'
-    fi
-   done
-  } > "$STATE/last-session-stats.txt"
- ) 2>/dev/null || true
-}
-
-restore() {
- if test ! -e "$STATE/saved.env"; then
-  unload_idle
-  stock_files
-  setstate STOCK_RESTORED
-  return 0
- fi
- . "$STATE/saved.env"
- setstate RESTORING
- if test "${saved_boot:-}" != "$(cat /proc/sys/kernel/random/boot_id)"; then
-  stock_environment
-  if test ! -e "$W"; then bounded insmod "$STOCK"; fi
-  stock_files
   clean_routes
-  restore_stock_settings
-  mv "$STATE/saved.env" "$STATE/previous-boot.env"
-  setstate STOCK_RESTORED
-  return 0
- fi
- capture_session_stats
- stop_runner
- if test -e /sys/module/wonder; then
-  test -z "$(ls -A /sys/module/wonder/holders)"
-  bounded rmmod wonder
- fi
- if test -e /sys/module/houji_wonder_bridge; then
-  for release_try in $(seq 1 15); do
-   bounded sh -c 'echo 1 > /sys/module/houji_wonder_bridge/parameters/pt_release' || true
-   if grep -qx 'armed=0 releasing=0 released=1 result=0' /sys/module/houji_wonder_bridge/parameters/pt_release; then break; fi
-   sleep 0.2
+}
+
+# ---------------------------------------------------------------------------
+# Wi-Fi service restore after a driver swap (uses saved_wifi/saved_scan set by
+# prepare; rollback also calls this).
+# ---------------------------------------------------------------------------
+start_wifi_services() {
+  setprop sys.xos.exclusive 0
+  start vendor.cnd 2>/dev/null || true
+  start vendor.wifi_hal_legacy 2>/dev/null || true
+  for i in $(seq 1 120); do
+    if test "$(getprop init.svc.vendor.cnd)" = running && test "$(getprop init.svc.vendor.wifi_hal_legacy)" = running; then break; fi
+    sleep 0.25
   done
-  grep -qx 'armed=0 releasing=0 released=1 result=0' /sys/module/houji_wonder_bridge/parameters/pt_release
-  if test -e "$W"; then
-   grep -qE '^exclusive=[01] published=0 pinned=0 sealed=1$' "$W/parameters/pt_activate"
-   test "$(cat "$W/refcnt")" = 0
-   test -z "$(ls -A "$W/holders")"
-   bounded rmmod qca_cld3_kiwi_v2
+  if test "$(getprop init.svc.wpa_supplicant)" != running; then
+    start wpa_supplicant 2>/dev/null || true
   fi
-  bounded rmmod houji_wonder_bridge
- fi
- if grep -q " $AMSS " /proc/1/mountinfo; then
-  check "$CANDIDATE" "$AMSS"
-  umount "$AMSS"
- fi
- check "$ORIG" "$AMSS"
- if test ! -e "$W"; then bounded insmod "$STOCK"; fi
- stock_files
- restore_stock_settings
- mv "$STATE/saved.env" "$STATE/last-restored.env"
- setstate STOCK_RESTORED
+  for i in $(seq 1 120); do
+    if test -e /sys/class/net/wlan0; then break; fi
+    sleep 0.25
+  done
+  if test "${saved_scan:-1}" = 1; then
+    cmd wifi set-scan-always-available enabled >/dev/null 2>&1 || true
+  else
+    cmd wifi set-scan-always-available disabled >/dev/null 2>&1 || true
+  fi
+  if test "${saved_wifi:-1}" = 1; then
+    cmd wifi set-wifi-enabled enabled >/dev/null 2>&1 || true
+    for i in $(seq 1 70); do
+      if cmd wifi status 2>/dev/null | grep -q 'Wifi is connected to'; then break; fi
+      if test $((i % 15)) = 0; then cmd wifi start-scan >/dev/null 2>&1 || true; fi
+      sleep 0.5
+    done
+  else
+    cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || true
+  fi
+  log "start_wifi_services: cnd=$(getprop init.svc.vendor.cnd) hal=$(getprop init.svc.vendor.wifi_hal_legacy) supp=$(getprop init.svc.wpa_supplicant) wifi_on=$(settings get global wifi_on) connected=$(cmd wifi status 2>/dev/null | grep -c 'Wifi is connected to') wlan0=$(test -e /sys/class/net/wlan0 && echo yes || echo no)"
 }
 
-start_xos() {
- rm -f "$STATE/runner.log"
- (
-  for fd in 3 4 5 6 7 8 9; do eval "exec $fd>&-" 2>/dev/null || true; done
-  exec "$BB" setsid env \
-   HOUJI_OWLY_OUTGOING_VHT=2 \
-   HOUJI_OWLY_ACCEPT_ADDBA=2 \
-   HOUJI_OWLY_TX_ADDBA=2 \
-   HOUJI_OWLY_RX_GAPS="${HOUJI_OWLY_RX_GAPS:-0}" \
-   OWLY_COALESCE_US=1000 \
-   "$R/owly-xosd" "$IFACE" amsdu ack </dev/null >"$STATE/runner.log" 2>&1
- ) &
- echo $! > "$STATE/runner.pid"
- ready=0
- for i in $(seq 1 300); do
-  if grep -q "^OWLY_READY iface=$IFACE " "$STATE/runner.log" 2>/dev/null && \
-     ip -6 -o addr show dev "$IFACE" scope link 2>/dev/null | grep -vE 'tentative|dadfailed' | grep -q 'fe80:'; then
-   ready=1
-   break
+# Best-effort live rollback to stock. After a coex session has been active the
+# stock driver may not associate until the next reboot; this is only used when
+# prepare fails before/while loading the patched driver, never per session.
+rollback_after_swap() {
+  log "rollback: start"
+  stop_runner 2>/dev/null || true
+  if test -e /sys/class/net/wonder0; then iw dev wonder0 del 2>/dev/null || true; fi
+  if test -d /sys/module/wonder; then
+    "$BB" timeout -s TERM -k 2 10 rmmod wonder 2>/dev/null || true
   fi
-  runner_alive
-  sleep 0.05
- done
- test "$ready" = 1
- routes
- setstate XOS_READY
+  if test -e /sys/module/houji_wonder_bridge/parameters/pt_release; then
+    for i in $(seq 1 25); do
+      echo 1 > /sys/module/houji_wonder_bridge/parameters/pt_release 2>/dev/null || true
+      st=$(cat /sys/module/houji_wonder_bridge/parameters/pt_release 2>/dev/null || true)
+      case "$st" in *"released=1"*) break ;; esac
+      sleep 0.2
+    done
+    log "rollback: pt_release=$(cat /sys/module/houji_wonder_bridge/parameters/pt_release 2>/dev/null || true)"
+  fi
+  if test -e "$W/parameters/pt_exclusive"; then
+    for i in $(seq 1 25); do
+      if "$BB" timeout -s TERM -k 2 10 rmmod qca_cld3_kiwi_v2 2>/dev/null; then break; fi
+      sleep 0.3
+    done
+  fi
+  if test -d /sys/module/houji_wonder_bridge; then
+    "$BB" timeout -s TERM -k 2 10 rmmod houji_wonder_bridge 2>/dev/null || true
+  fi
+  if grep -q " $AMSS " /proc/1/mountinfo 2>/dev/null; then
+    umount "$AMSS" 2>/dev/null || "$BB" umount "$AMSS" 2>/dev/null || true
+  fi
+  if ! test -d "$W"; then
+    echo auto > "$PCI" 2>/dev/null || true
+    "$BB" timeout -s TERM -k 2 25 insmod "$STOCK" 2>/dev/null || true
+    sleep 1
+  fi
+  echo auto > "$PCI" 2>/dev/null || true
+  start_wifi_services
+  log "rollback: module_present=$(test -d "$W" && echo yes || echo no) firmware=$(sha256sum "$AMSS" 2>/dev/null | awk '{print $1}')"
 }
 
-enter() {
- if test -e "$STATE/saved.env"; then
-  if test -e "$W/parameters/pt_exclusive" && grep -qx Y "$W/parameters/pt_exclusive" && \
-     grep -q 'phase=3 error=0 closing=0' "$W/parameters/pt_activate" 2>/dev/null; then
-   if runner_alive && \
-      ip link show dev "$IFACE" 2>/dev/null | grep -q 'UP' && \
-      ip -6 -o addr show dev "$IFACE" scope link 2>/dev/null | grep -vE 'tentative|dadfailed' | grep -q 'fe80:'; then
-    routes
-    setstate XOS_READY
+# ---------------------------------------------------------------------------
+# prepare: once per boot
+# ---------------------------------------------------------------------------
+prepare() {
+  if test -f "$STATE/coex.ready" && test "$(state_get boot_id "$STATE/coex.ready")" = "$(boot_id)" && test -e "$W/parameters/pt_exclusive"; then
+    if grep -q 'published=1' "$W/parameters/pt_activate" 2>/dev/null; then
+      log "prepare: already prepared this boot; pt=$(param pt_activate)"
+      return 0
+    fi
+    log "prepare: ready marker present but provider not published; pt=$(param pt_activate)"
+    return 1
+  fi
+  rm -f "$STATE/coex.ready" "$STATE/wonder.ready"
+  setstatus COEX_PREPARING
+  log "prepare: start"
+  if test "$(id -u)" != 0 || test "$(getprop ro.product.device)" != annibale || test "$(getprop ro.build.version.incremental)" != OS4.0.7.0.XPKCNXM; then
+    log "prepare: wrong root/device/OS"
+    setstatus COEX_FAILED
+    return 1
+  fi
+  if test -e "$W/parameters/pt_exclusive" || test -d /sys/module/houji_wonder_bridge || test -d /sys/module/wonder; then
+    log "prepare: existing WLAN/bridge/wonder state is not a clean stock boot"
+    setstatus COEX_FAILED
+    return 1
+  fi
+  if ! hash_check "$STOCK_HASH" "$STOCK"; then log "prepare: stock WLAN ko hash mismatch"; setstatus COEX_FAILED; return 1; fi
+  if ! hash_check "$ORIG" "$AMSS"; then log "prepare: stock firmware hash mismatch (reboot to clean state)"; setstatus COEX_FAILED; return 1; fi
+  if test -f "$R/firmware/ezif.bin" && hash_check "$CAND" "$R/firmware/ezif.bin"; then
+    cp -f "$R/firmware/ezif.bin" "$RADIO/amss20.bin" || { log "prepare: cannot stage candidate firmware"; setstatus COEX_FAILED; return 1; }
+  fi
+  if ! hash_check "$CAND" "$RADIO/amss20.bin"; then log "prepare: candidate firmware missing/mismatch"; setstatus COEX_FAILED; return 1; fi
+  chown system:system "$RADIO/amss20.bin" 2>/dev/null || true
+  chmod 440 "$RADIO/amss20.bin" 2>/dev/null || true
+  chcon u:object_r:firmware_file:s0 "$RADIO/amss20.bin" 2>/dev/null || true
+
+  saved_wifi=$(settings get global wifi_on)
+  saved_scan=$(settings get global wifi_scan_always_enabled)
+  case "$saved_wifi" in 0|1) ;; *) saved_wifi=1 ;; esac
+  case "$saved_scan" in 0|1) ;; *) saved_scan=1 ;; esac
+  country=$(cmd wifi get-country-code 2>/dev/null | sed -n 's/^Wifi Country Code = \([A-Z][A-Z]\)$/\1/p')
+  if test -z "$country" && test -s "$STATE/stock-reg.txt"; then
+    country=$(sed -n 's/^country \([A-Z][A-Z]\):.*/\1/p' "$STATE/stock-reg.txt" | head -n 1)
+  fi
+  test -n "$country" || country=CN
+  log "prepare: wifi=$saved_wifi scan=$saved_scan country=$country"
+
+  cmd wifi set-scan-always-available disabled >/dev/null 2>&1 || true
+  if test "$saved_wifi" = 1; then
+    cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || true
+    for i in $(seq 1 80); do
+      if cmd wifi status 2>/dev/null | grep -q 'Wifi is disabled'; then break; fi
+      sleep 0.1
+    done
+  fi
+  stop vendor.cnd 2>/dev/null || true
+  stop vendor.wifi_hal_legacy 2>/dev/null || true
+  stop wpa_supplicant 2>/dev/null || true
+  for i in $(seq 1 200); do
+    if test "$(getprop init.svc.vendor.cnd):$(getprop init.svc.vendor.wifi_hal_legacy):$(getprop init.svc.wpa_supplicant)" = stopped:stopped:stopped && test "$(cat "$W/refcnt" 2>/dev/null || echo x)" = 0; then break; fi
+    if test $((i % 25)) = 0; then stop vendor.wifi_hal_legacy 2>/dev/null || true; fi
+    sleep 0.1
+  done
+  if test "$(getprop init.svc.vendor.cnd):$(getprop init.svc.vendor.wifi_hal_legacy):$(getprop init.svc.wpa_supplicant)" != stopped:stopped:stopped || test "$(cat "$W/refcnt" 2>/dev/null || echo x)" != 0 || test -n "$(ls -A "$W/holders" 2>/dev/null)"; then
+    log "prepare: WLAN did not quiesce; restoring services without a driver swap"
+    start_wifi_services
+    setstatus COEX_FAILED
+    return 1
+  fi
+
+  if ! "$BB" timeout -s TERM -k 2 25 rmmod qca_cld3_kiwi_v2 2>/dev/null; then
+    log "prepare: rmmod stock WLAN failed; restoring services"
+    start_wifi_services
+    setstatus COEX_FAILED
+    return 1
+  fi
+  for i in $(seq 1 50); do
+    if test ! -e /dev/wlan && test ! -d "$W"; then break; fi
+    sleep 0.1
+  done
+  if test -d "$W" || test -e /dev/wlan; then
+    log "prepare: stock WLAN modules not fully unloaded after rmmod"
+    rollback_after_swap
+    setstatus COEX_FAILED
+    return 1
+  fi
+  log "prepare: stock WLAN unloaded"
+
+  if ! mount --bind "$RADIO/amss20.bin" "$AMSS"; then log "prepare: firmware bind mount failed"; rollback_after_swap; setstatus COEX_FAILED; return 1; fi
+  if ! "$BB" mount -i -o remount,bind,ro,nosuid,relatime "$RADIO/amss20.bin" "$AMSS"; then log "prepare: firmware remount failed"; rollback_after_swap; setstatus COEX_FAILED; return 1; fi
+  if ! grep -q " $AMSS " /proc/1/mountinfo || ! hash_check "$CAND" "$AMSS"; then log "prepare: mounted firmware verification failed"; rollback_after_swap; setstatus COEX_FAILED; return 1; fi
+  if ! "$BB" timeout -s TERM -k 2 15 insmod "$RADIO/houji_wonder_bridge.ko" 2>/dev/null; then log "prepare: bridge insmod failed"; rollback_after_swap; setstatus COEX_FAILED; return 1; fi
+  echo on > "$PCI" 2>/dev/null || true
+  if ! "$BB" timeout -s TERM -k 2 30 insmod "$R/qca_cld3_kiwi_v2.ko" \
+      country_code="$country" \
+      pt_exclusive=0 \
+      pt_sta_coexist=1 \
+      pt_coex_5g_override=1 \
+      pt_zero_serial=1 \
+      pt_rx_metadata=1 \
+      pt_vht80=1 \
+      pt_vht80_2ss=1 \
+      pt_rx_capacity_4224=1 \
+      pt_rate_observe=0 \
+      pt_tx_observe=0 \
+      pt_single_ring=0 \
+      pt_rx_phy_peer=02:00:00:00:00:01 \
+      pt_remote_multi=1 \
+      pt_remote_assoc=0 \
+      pt_remote_ast_override=1 \
+      pt_remote_hash_override=1 \
+      pt_remote_reo=2 \
+      pt_remote_rx_window=256 \
+      pt_tx_ampdu=1 \
+      pt_dynamic_rate=1 \
+      pt_tx_backpressure=1 \
+      pt_fw_addba=0 \
+      pt_rx_msdu_buf=1 \
+      pt_rx_ezif_marked=1 2>/dev/null; then
+    log "prepare: patched WLAN insmod failed"
+    rollback_after_swap
+    setstatus COEX_FAILED
+    return 1
+  fi
+  if test ! -e "$W/parameters/pt_exclusive" || test "$(param pt_exclusive)" != N || test "$(param pt_sta_coexist)" != Y || test "$(param pt_coex_5g_override)" != Y; then
+    log "prepare: coex parameters not set as expected: exclusive=$(param pt_exclusive) coexist=$(param pt_sta_coexist) override=$(param pt_coex_5g_override)"
+    rollback_after_swap
+    setstatus COEX_FAILED
+    return 1
+  fi
+  echo auto > "$PCI" 2>/dev/null || true
+  start_wifi_services
+
+  for i in $(seq 1 150); do
+    if grep -q '^ready=1 ' "$W/parameters/pt_fw_caps" 2>/dev/null; then break; fi
+    sleep 0.2
+  done
+  if ! grep -q '^ready=1 ' "$W/parameters/pt_fw_caps" 2>/dev/null; then
+    log "prepare: firmware caps not ready; pt_fw_caps=$(param pt_fw_caps)"
+    rollback_after_swap
+    setstatus COEX_FAILED
+    return 1
+  fi
+  for i in $(seq 1 90); do
+    echo 1 > "$W/parameters/pt_activate" 2>/dev/null || true
+    if grep -q 'published=1' "$W/parameters/pt_activate" 2>/dev/null; then break; fi
+    sleep 0.25
+  done
+  if ! grep -q 'published=1' "$W/parameters/pt_activate" 2>/dev/null; then
+    log "prepare: provider publish failed; pt=$(param pt_activate)"
+    rollback_after_swap
+    setstatus COEX_FAILED
+    return 1
+  fi
+
+  {
+    echo "boot_id=$(boot_id)"
+    echo "country=$country"
+    echo "wifi=$saved_wifi"
+    echo "scan=$saved_scan"
+  } >"$STATE/coex.ready.tmp"
+  mv "$STATE/coex.ready.tmp" "$STATE/coex.ready"
+  rm -f "$STATE/wonder.ready"
+  setprop sys.xos.exclusive 0
+  setstatus COEX_READY
+  log "prepare: COEX backend ready; pt=$(param pt_activate)"
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Wonder setup: first XOS begin of this boot only.
+# ---------------------------------------------------------------------------
+wonder_setup() {
+  bid=$(boot_id)
+  if test -f "$STATE/wonder.ready" && test "$(state_get boot_id "$STATE/wonder.ready")" = "$bid" && test -e /sys/class/net/wonder0; then
     return 0
-   fi
-   stop_runner
-   start_xos
-   return 0
   fi
-  echo "Unhealthy existing xos/owly session; restoring first" >&2
-  restore
- fi
-
- cd "$R"
- sha256sum -c installation.sha256
- grep -qx "$CANDIDATE  firmware/ezif.bin" installation.sha256
- for artifact in qca_cld3_kiwi_v2.ko radio/houji_wonder_bridge.ko radio/wonder.ko owly-xosd wonder-init; do
-  awk -v path="$artifact" '$2 == path && length($1) == 64 { found=1 } END { exit !found }' installation.sha256
- done
- grep -qF 'Linux version 6.6.118-android15-8-g0908354dac1b-ab16143355-4k' /proc/version
- check b1148d70312bca0da5a4544e23cb1a359a1ed42db41ca1f99ec51449ec8d5487 "$STOCK"
-
- unload_idle
- snapshot
- trap 'rc=$?; trap - EXIT; if test "$rc" != 0; then echo "ENTER_FAILED=$rc"; restore || setstate RESTORE_FAILED; fi; exit "$rc"' EXIT
- setstate ENTERING
- amss_ok=0
- if test -f "$RADIO/amss20.bin" && check "$CANDIDATE" "$RADIO/amss20.bin" >/dev/null 2>&1; then
-  amss_ok=1
- else
-  rm -f "$RADIO/amss20.bin"
-  cp "$R/firmware/ezif.bin" "$RADIO/amss20.bin"
- fi
- chown system:system "$RADIO/amss20.bin"
- chmod 440 "$RADIO/amss20.bin"
- chcon u:object_r:firmware_file:s0 "$RADIO/amss20.bin"
- if test "$amss_ok" != 1; then
-  check "$CANDIDATE" "$RADIO/amss20.bin"
- fi
-
- cmd wifi set-scan-always-available disabled >/dev/null 2>&1 || true
- cmd wifi set-wifi-enabled disabled >/dev/null 2>&1 || true
- for i in $(seq 1 80); do
-  if cmd wifi status 2>/dev/null | grep -q 'Wifi is disabled'; then break; fi
-  sleep 0.1
- done
- stop vendor.cnd
- stop vendor.wifi_hal_legacy
- for i in $(seq 1 240); do
-  if test "$(getprop init.svc.vendor.cnd):$(getprop init.svc.vendor.wifi_hal_legacy)" = stopped:stopped && test "$(cat "$W/refcnt")" = 0; then break; fi
-  if test $((i % 20)) = 0; then stop vendor.wifi_hal_legacy; fi
-  sleep 0.05
- done
- test "$(getprop init.svc.vendor.cnd):$(getprop init.svc.vendor.wifi_hal_legacy)" = stopped:stopped
- test "$(cat "$W/refcnt")" = 0
- test -z "$(ls -A "$W/holders")"
- bounded rmmod qca_cld3_kiwi_v2
- test ! -e /dev/wlan
-
- mount --bind "$RADIO/amss20.bin" "$AMSS"
- "$BB" mount -i -o remount,bind,ro,nosuid,relatime "$RADIO/amss20.bin" "$AMSS"
- insmod "$RADIO/houji_wonder_bridge.ko"
- echo on > "$PCI"
- bounded insmod "$R/qca_cld3_kiwi_v2.ko" \
-  country_code="$country" \
-  pt_exclusive=1 \
-  pt_sta_coexist=0 \
-  pt_zero_serial=1 \
-  pt_rx_metadata=1 \
-  pt_vht80=1 \
-  pt_vht80_2ss=1 \
-  pt_rx_capacity_4224=1 \
-  pt_rate_observe="${OWLY_RATE_OBSERVE:-0}" \
-  pt_tx_observe="${OWLY_TX_OBS:-0}" \
-  pt_single_ring="${OWLY_SINGLE_RING:-0}" \
-  pt_rx_phy_peer=02:00:00:00:00:01 \
-  pt_remote_multi=1 \
-  pt_remote_assoc=0 \
-  pt_remote_ast_override=1 \
-  pt_remote_hash_override=1 \
-  pt_remote_reo=2 \
-  pt_remote_rx_window=256 \
-  pt_tx_ampdu=1 \
-  pt_dynamic_rate="${OWLY_DYNAMIC_RATE:-1}" \
-  pt_tx_backpressure="${OWLY_TX_BACKPRESSURE:-1}" \
-  pt_fw_addba=0 \
-  pt_rx_msdu_buf=1 \
-  pt_rx_ezif_marked=1 \
-  pt_coex_5g_override=0
- test "$(cat "$W/parameters/pt_vht80")" = Y
- test "$(cat "$W/parameters/pt_vht80_2ss")" = Y
- test "$(cat "$W/parameters/pt_rx_capacity_4224")" = Y
- test "$(cat "$W/parameters/pt_sta_coexist")" = N
- test "$(cat "$W/parameters/pt_remote_multi")" = Y
- test "$(cat "$W/parameters/pt_remote_rx_window")" = 256
- test "$(cat "$W/parameters/pt_tx_ampdu")" = Y
- test "$(cat "$W/parameters/pt_rx_msdu_buf")" = Y
- test "$(cat "$W/parameters/pt_rx_ezif_marked")" = Y
- echo on > "$PCI"
- activated=0
- for i in $(seq 1 100); do
-  if grep -q '^ready=1 ' "$W/parameters/pt_fw_caps" 2>/dev/null && \
-     sh -c 'echo 1 > /sys/module/qca_cld3_kiwi_v2/parameters/pt_activate' 2>/dev/null && \
-     grep -q 'published=1' "$W/parameters/pt_activate" 2>/dev/null; then
-   activated=1
-   break
+  country=$(state_get country "$STATE/coex.ready")
+  test -n "$country" || country=CN
+  if ! grep -q 'published=1' "$W/parameters/pt_activate" 2>/dev/null; then
+    log "wonder: provider not published (run prepare first)"
+    return 1
   fi
-  sleep 0.05
- done
- if test "$activated" != 1; then
-  echo on > "$PCI"
-  bounded sh -c 'echo 1 > /sys/module/qca_cld3_kiwi_v2/parameters/pt_activate'
- fi
- insmod "$RADIO/wonder.ko" synthetic_provider=1
- phy=$(iw phy | awk '$0 == "Wiphy wonder" { found=1; next } found && $1 == "wiphy" && $2 == "index:" { print $3; exit }')
- case "$phy" in ''|*[!0-9]*) return 1 ;; esac
- bounded "$R/wonder-init" create "$phy"
- bounded "$R/wonder-init" cache "$phy" "$(cat /sys/class/net/wonder0/ifindex)" vht80-2ss-mcs9-sgi "$country" 149
- ip link set dev wonder0 mtu 8192
- bounded ip link set dev wonder0 up
- if ! iw dev wonder0 info | grep -q 'channel 149 (5745 MHz)'; then
-  bounded iw dev wonder0 set channel 149 HT20
- fi
- iw dev wonder0 info | grep -q 'channel 149 (5745 MHz)'
- grep -q 'phase=3 error=0 closing=0 handle=1 freq=5745 ' "$W/parameters/pt_activate"
- grep -q 'wire_506_passthru_ampdu=1' "$W/parameters/pt_fw_caps"
- start_xos
- trap - EXIT
+  if ! test -d /sys/module/wonder; then
+    out=$("$BB" timeout -s TERM -k 2 15 insmod "$RADIO/wonder.ko" synthetic_provider=1 2>&1); rc=$?
+    log "wonder: insmod rc=$rc out=$(printf '%s' "$out" | tr '\n' ' ')"
+    sleep 1
+    if ! test -d /sys/module/wonder; then log "wonder: module absent after insmod"; return 1; fi
+  fi
+  phy=$(iw phy 2>/dev/null | awk '$0 == "Wiphy wonder" { found=1; next } found && $1 == "wiphy" && $2 == "index:" { print $3; exit }')
+  case "$phy" in ''|*[!0-9]*) log "wonder: no Wiphy wonder"; return 1 ;; esac
+  if ! test -e /sys/class/net/wonder0; then
+    out=$("$BB" timeout -s TERM -k 2 10 "$R/wonder-init" create "$phy" 2>&1); rc=$?
+    log "wonder: create rc=$rc out=$(printf '%s' "$out" | tr '\n' ' ')"
+    for i in $(seq 1 40); do test -e /sys/class/net/wonder0 && break; sleep 0.1; done
+  fi
+  if ! test -e /sys/class/net/wonder0; then log "wonder: wonder0 missing"; return 1; fi
+  ifindex=$(cat /sys/class/net/wonder0/ifindex 2>/dev/null || true)
+  case "$ifindex" in ''|*[!0-9]*) log "wonder: bad wonder0 ifindex"; return 1 ;; esac
+  out=$("$BB" timeout -s TERM -k 2 15 "$R/wonder-init" cache "$phy" "$ifindex" vht80-2ss-mcs9-sgi "$country" 149 2>&1); rc=$?
+  log "wonder: cache rc=$rc out=$(printf '%s' "$out" | tr '\n' ' ')"
+  ip link set dev wonder0 mtu 8192 2>/dev/null || true
+  out=$("$BB" timeout -s TERM -k 2 10 ip link set dev wonder0 up 2>&1); rc=$?
+  log "wonder: link up rc=$rc out=$(printf '%s' "$out" | tr '\n' ' ')"
+  for i in $(seq 1 40); do
+    if grep -q 'phase=3 error=0 closing=0 handle=1 freq=5745' "$W/parameters/pt_activate" 2>/dev/null; then
+      printf 'boot_id=%s\n' "$bid" >"$STATE/wonder.ready"
+      log "wonder: AWDL coex session ready; pt=$(param pt_activate)"
+      return 0
+    fi
+    sleep 0.2
+  done
+  log "wonder: setup did not reach phase 3; pt=$(param pt_activate)"
+  dmesg 2>/dev/null | grep -i -E 'PT coexist|hdd_pt|wonder.*(fail|error)|pt_finish|wonder_init' | tail -n 25 >>"$LOG" || true
+  return 1
 }
 
+# ---------------------------------------------------------------------------
+# owly user-space AWDL engine (per Xiaomi Share session)
+# ---------------------------------------------------------------------------
+start_xos() {
+  rm -f "$STATE/runner.log"
+  (
+    for fd in 3 4 5 6 7 8 9; do eval "exec $fd>&-" 2>/dev/null || true; done
+    exec "$BB" setsid env \
+     HOUJI_OWLY_OUTGOING_VHT=2 \
+     HOUJI_OWLY_ACCEPT_ADDBA=2 \
+     HOUJI_OWLY_TX_ADDBA=2 \
+     HOUJI_OWLY_RX_GAPS=0 \
+     OWLY_COALESCE_US=1000 \
+     "$R/owly-xosd" "$IFACE" amsdu ack </dev/null >"$STATE/runner.log" 2>&1
+  ) &
+  echo $! >"$STATE/runner.pid"
+  ready=0
+  for i in $(seq 1 300); do
+    if grep -q "^OWLY_READY iface=$IFACE " "$STATE/runner.log" 2>/dev/null && \
+       ip -6 -o addr show dev "$IFACE" scope link 2>/dev/null | grep -vE 'tentative|dadfailed' | grep -q 'fe80:'; then
+      ready=1
+      break
+    fi
+    if ! runner_alive; then break; fi
+    sleep 0.1
+  done
+  if test "$ready" != 1; then
+    log "awdl: owly not ready; log=$(tail -n 5 "$STATE/runner.log" 2>/dev/null | tr '\n' ' ')"
+    return 1
+  fi
+  if ! routes; then
+    log "awdl: xos0 route setup failed"
+    return 1
+  fi
+  return 0
+}
+
+awdl_start() {
+  if test ! -f "$STATE/coex.ready" || test "$(state_get boot_id "$STATE/coex.ready")" != "$(boot_id)" || test ! -e "$W/parameters/pt_exclusive"; then
+    log "awdl: backend not prepared; running prepare on demand"
+    if ! prepare; then log "awdl: prepare failed"; return 1; fi
+  fi
+  if ! grep -q 'published=1' "$W/parameters/pt_activate" 2>/dev/null; then
+    log "awdl: provider not published; pt=$(param pt_activate)"
+    return 1
+  fi
+  if runner_alive && ip link show dev "$IFACE" 2>/dev/null | grep -q 'UP' && \
+     ip -6 -o addr show dev "$IFACE" scope link 2>/dev/null | grep -vE 'tentative|dadfailed' | grep -q 'fe80:'; then
+    routes || true
+    setstatus AWDL_ACTIVE
+    log "awdl: already running"
+    return 0
+  fi
+  if test -e "$STATE/runner.pid"; then stop_runner; fi
+  if ! wonder_setup; then setstatus COEX_FAILED; log "awdl: wonder setup failed"; return 1; fi
+  if ! start_xos; then setstatus COEX_FAILED; log "awdl: owly start failed"; return 1; fi
+  setstatus AWDL_ACTIVE
+  log "awdl: started; pt=$(param pt_activate)"
+  log "awdl: wifi=$(cmd wifi status 2>/dev/null | sed -n '4p' | head -c 240)"
+  return 0
+}
+
+awdl_stop() {
+  clean_routes
+  if runner_alive; then
+    setstatus AWDL_IDLE
+    log "awdl: session released; owly/xos0 kept alive for reuse; pt=$(param pt_activate) wifi=$(cmd wifi status 2>/dev/null | sed -n '4p' | head -c 240)"
+  else
+    if test -f "$STATE/coex.ready" && test "$(state_get boot_id "$STATE/coex.ready")" = "$(boot_id)"; then
+      setstatus COEX_READY
+    fi
+    log "awdl: session released (owly not running); pt=$(param pt_activate)"
+  fi
+  return 0
+}
+
+quiesce() {
+  if runner_alive || test -e "/sys/class/net/$IFACE" || test -e "$STATE/runner.pid"; then
+    stop_runner
+  fi
+  clean_routes
+  if test -f "$STATE/coex.ready" && test "$(state_get boot_id "$STATE/coex.ready")" = "$(boot_id)"; then
+    setstatus COEX_READY
+  fi
+  log "quiesce: owly stopped (provider/Wonder/WLAN stay resident until reboot); pt=$(param pt_activate)"
+  return 0
+}
+
+status() {
+  echo "status=$(cat "$STATE/status" 2>/dev/null || echo UNKNOWN)"
+  echo "coex.ready=$(cat "$STATE/coex.ready" 2>/dev/null | tr '\n' ' ')"
+  echo "wonder.ready=$(cat "$STATE/wonder.ready" 2>/dev/null | tr '\n' ' ')"
+  echo "pt_activate=$(param pt_activate)"
+  echo "exclusive=$(getprop sys.xos.exclusive)"
+  cmd wifi status 2>/dev/null | sed -n '1,4p'
+}
+
+if test "$(id -u)" != 0 && test "${1:-status}" != status; then
+  echo "radio.sh: root required"
+  exit 1
+fi
 case "${1:-status}" in
- enter) enter ;;
- idle) load_idle ;;
- restore) restore ;;
- leave) restore && load_idle ;;
- status)
-  cat "$STATE/status" 2>/dev/null || echo UNKNOWN
-  cmd wifi status 2>/dev/null || true ;;
- *) exit 2 ;;
+  status) status ;;
+  prepare|idle)
+    exec 9>"$STATE/radio.lock"
+    "$BB" flock -n 9 9>&9 || { log "radio: busy"; exit 1; }
+    prepare; exit $? ;;
+  awdl-start|enter)
+    exec 9>"$STATE/radio.lock"
+    "$BB" flock -n 9 9>&9 || { log "radio: busy"; exit 1; }
+    awdl_start; exit $? ;;
+  awdl-stop|leave)
+    exec 9>"$STATE/radio.lock"
+    "$BB" flock -n 9 9>&9 || { log "radio: busy"; exit 1; }
+    awdl_stop; exit $? ;;
+  quiesce|restore)
+    exec 9>"$STATE/radio.lock"
+    "$BB" flock -n 9 9>&9 || { log "radio: busy"; exit 1; }
+    quiesce; exit $? ;;
+  *)
+    echo "usage: $0 prepare|awdl-start|awdl-stop|quiesce|restore|status" >&2
+    exit 2 ;;
 esac

@@ -5,6 +5,7 @@ This project preserves upstream copyright and license notices. The root GPL-2.0 
 - K90 WLAN baseline: MiCode/vendor_qcom_opensource_wlan at the commit in `upstream-lock.json`, with the supplied K90 patch applied. Existing Qualcomm/Xiaomi/CodeAurora notices are retained.
 - Houji bridge/Wonder/header support: ha0xin/houji-airdrop at the pinned commit. See `LICENSES/Houji-THIRD_PARTY_NOTICES.md`, GPL-2.0 and the individual file notices.
 - Owly: MIT, copyright T4T5, with separate license notices for embedded components. The original license files remain in `upstream/houji/native/owly/`.
+- MiAirDrop 5GHz LSPosed module: wxxsfxyzm/MiAirDrop, GPL-3.0 (source tag 2026.12.06.1, version 1.1.0). The merged APK embeds MiAirDrop's unmodified compiled `classes.dex` and `libdexkit.so`; its license text is packaged in the APK under `META-INF/licenses/`. MiAirDrop source is not modified in this repository.
 - Pandora session/compatibility reference: pinned AdenXie/pandora-airdrop; original GPL-2.0 text retained in `LICENSES/`.
 - `firmware/get_amss20.py` and the maintainer recipe generator are adapted from Pandora commit `6e7b13bf7e6a866e9cee5f6575b56da023a2314a`, whose per-file SPDX and third-party notices identify these independently implemented tools as GPL-2.0-only. This does not extend that grant to other Houji-derived files. The S24 position recipe contains offsets and lengths, not firmware bytes.
 - The Samsung EZIF firmware is an external proprietary input. No firmware image is distributed by this public repository or its release assets.

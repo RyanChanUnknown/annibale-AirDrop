@@ -8,20 +8,15 @@
 python package.py
 ```
 
-输出 `dist/annibale-AirDrop-KernelSU-v0.3.6.zip`。即使本地已经暂存固件，默认也不会将它写入公开 ZIP。清单保留固件的固定哈希，安装前只允许该精确路径缺失，导入后与开机时都完整校验。
+输出 `dist/annibale-AirDrop-KernelSU-v<module.prop 中的 version>.zip`（当前为 `annibale-AirDrop-KernelSU-v0.4.5-coex-4.0.7-keepawake.zip`）。即使本地已经暂存固件，默认也不会将它写入公开 ZIP。清单保留固件的固定哈希，安装前只允许该精确路径缺失，导入后与开机时都完整校验。
 
 仅供本地使用的含固件包：`python package.py --firmware "D:\path\to\ezif.bin"`。输出名称含 `-with-firmware`，不要上传到公开仓库或 Release。`tools/prepare_firmware.py` 仍保留为旧的本地暂存工具，公开打包无需运行它。
 
-## 编译兼容 APK
+## 编译 LSPosed 兼容模块
 
-Windows：Python 3、JDK、Android SDK `platforms/android-36` 与 `build-tools/36.0.0`，设置 `ANDROID_HOME` 后运行：
+从 0.4.8-merged 起，`app/` 是采用 libxposed API 102 的合并模块源码（K90 AirDrop + MiAirDrop 5GHz），构建步骤、依赖与打包脚本见 [app/BUILDING.md](../app/BUILDING.md)。需要 JDK 17、Android platform android-36、build-tools 36.0.0、libxposed API 102 与 MiAirDrop 1.1.0 的 `classes.dex` / `libdexkit.so`。
 
-```powershell
-python app/build.py
-python package.py
-```
-
-签名私钥不在仓库。没有本地密钥时，脚本会创建测试密钥；新签名不能直接覆盖不同签名的 APK。发布后续 APK 应沿用维护者自己的密钥。
+`app/build.py`、`app/stubs/`、`app/assets/xposed_init` 是 v0.3.6 旧版兼容 APK 的构建遗留，合并模块不再使用。签名私钥不在仓库；升级需沿用原 `org.annibale.xoscompat` 证书。
 
 ## XosBridge / native runner
 
