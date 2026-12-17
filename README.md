@@ -1,10 +1,63 @@
 # annibale-AirDrop
 
-REDMI K90（`annibale`）原生小米互传 AirDrop 后端移植。KernelSU 模块提供 5 GHz STA + AWDL 共存后端与严格的开机校验；LSPosed 模块提供 K90 兼容钩子，并已把必需的 MiAirDrop 5GHz 模块合并进同一个 APK。保留原 APK，不修改或重新签名小米互传。
+REDMI K90（`annibale`）原生小米互传 AirDrop 移植。KernelSU 模块提供 5 GHz STA + AWDL 共存后端与严格的开机校验；LSPosed 模块提供 K90 兼容钩子，并已把必需的 MiAirDrop 5GHz 模块合并进同一个 APK。保留原 APK，不修改或重新签名小米互传。
 
 当前版本：**KernelSU 模块 v0.4.5-coex-4.0.7-keepawake（versionCode 17）/ LSPosed 合并模块 v0.4.8-merged（versionCode 12）**。
 
-## 使用方式
+## 给普通用户：照着做就能装好
+
+适用：REDMI K90，系统 **OS4.0.7.0.XPKCNXM**，小米互传 5.5.1_20261126_2148。手机需要已经用 KernelSU / SukiSU 获取 root，并装好 LSPosed 2.2.2 与 Zygisk Next 880。如果这些条件不满足，请先不要安装。
+
+### 第 1 步：下载两个文件
+
+打开本仓库的 [Releases](../../releases)，在最新版本里下载：
+
+- `annibale-AirDrop-KernelSU-v0.4.5-coex-4.0.7-keepawake.zip` —— 要刷入的模块
+- `annibale-AirDrop-firmware-tools.zip` —— 在电脑上用来下载固件的小工具
+
+同页还有一个 `K90-AirDrop-merged-v0.4.8.apk`，它已经包含在模块 ZIP 里，普通安装不用单独下载。
+
+### 第 2 步：把固件送到手机（需要一台电脑）
+
+1. 电脑装好 Python 3.8 或更高版本；要自动把固件推送到手机时，还需要 ADB（Android platform-tools）。手机打开“USB 调试”并连上电脑。
+2. 解压 `annibale-AirDrop-firmware-tools.zip`，在解压出来的文件夹里打开 PowerShell，运行：
+
+   ```powershell
+   python firmware/get_amss20.py --push
+   ```
+
+   脚本会从三星官方服务器下载并校验固件，然后自动放到手机的 `/sdcard/Download/s24u-amss20.bin`。
+3. 如果电脑上已经有匹配的固件文件，可以运行：
+
+   ```powershell
+   python firmware/get_amss20.py --file "D:\path\to\ezif.bin" --push
+   ```
+
+   或者去掉 `--push` 运行，生成 `s24u-amss20.bin` 后自己复制到手机的 Download 文件夹。
+
+### 第 3 步：刷入模块
+
+1. 手机上先退出 Apple 互传页面，并关闭接收。
+2. 打开 KernelSU / SukiSU 管理器 → 模块 → 安装，选择 `annibale-AirDrop-KernelSU-v0.4.5-coex-4.0.7-keepawake.zip`。
+3. 安装完成后重启手机。
+4. 如果以前装过独立的 MiAirDrop 模块（`io.github.wxxsfxyzm.miairdrop.coex`），请在 KernelSU 里卸载它。合并后的 APK 已经包含它的功能。
+
+### 第 4 步：在 LSPosed 里启用
+
+1. 打开 LSPosed → 模块，打开 **K90 AirDrop** 的开关。
+2. 作用域勾选：**小米互传**、`com.android.bluetooth`、`com.xiaomi.bluetooth`。
+3. 再重启一次手机。
+
+### 怎么用
+
+- **发文件**：在相册或文件管理里点“分享”，选择 Apple 设备（会和小米设备显示在同一行）。
+- **收文件**：下拉控制中心，点“接收 Apple 文件”磁贴；接收开关也可以在 KernelSU 的模块操作里切换。
+- **注意**：模块运行期间手机不会休眠（为了避开息屏时 Wi-Fi 固件崩溃的问题），耗电会增加。
+- 只支持上面写的机型、系统和小米互传版本；版本不匹配时安装会被拒绝。
+
+更详细的说明见 [4.0.7 适配说明](docs/ADAPTER-4.0.7.md)、[合并模块说明](docs/LSPOSED-MODULE.md)、[使用说明](docs/USAGE.zh-CN.txt)。
+
+## 使用方式（技术版）
 
 - 从文件管理、相册等应用选择“分享至 Apple 设备”，原生会话自动启动无线后端；系统分享面板里 Apple 设备与小米设备同列，可直接点击发送。
 - 控制中心“接收 Apple 文件”磁贴打开原生接收页面。
@@ -29,17 +82,15 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 后端移植。KernelSU 模�
 
 完整约束见 [使用说明](docs/USAGE.zh-CN.txt) 和 [verify.sh](module/verify.sh)。其他系统、内核和机型尚未覆盖，检查失败时应重新适配。
 
-## 下载与安装
+## 下载与安装（手动 / 开发）
 
 [Releases](../../releases) 提供：
 
 - `annibale-AirDrop-KernelSU-v0.4.5-coex-4.0.7-keepawake.zip`：可直接交给 KernelSU / SukiSU 安装的模块，已集成合并 LSPosed APK，**不含外部固件**。
 - `K90-AirDrop-merged-v0.4.8.apk`：合并后的 LSPosed 模块（K90 AirDrop + MiAirDrop 5GHz），独立 APK 用于更新或开发，需要模块后端配合。
+- `annibale-AirDrop-firmware-tools.zip`：固件获取工具（不包含固件本身）。
 
-两个附件的 SHA-256 见 [SHA256SUMS.txt](SHA256SUMS.txt)。外部固件不在仓库和 Release 中分发。按以下方式准备已校验的 S24 Ultra EZIF 固件（SHA-256 固定为 `37d409044902fb5e4eb47aff5c543adb0dfd6a56e4e38ff723feb823bc8b522f`）：
-
-1. 下载并解压 [固件获取工具 ZIP](https://github.com/RyanChanUnknown/annibale-AirDrop/releases/download/v0.3.6/annibale-AirDrop-firmware-tools-v0.3.6.zip)，在电脑运行 `python firmware/get_amss20.py --push`。
-2. 或自行把它命名为 `s24u-amss20.bin` 放到手机 `/sdcard/Download/`。
+SHA-256 见 [SHA256SUMS.txt](SHA256SUMS.txt)。外部固件不在仓库和 Release 中分发；公开 ZIP 安装时会从已有安装或 `/sdcard/Download` 导入已校验的 S24 Ultra EZIF 固件（固定 SHA-256 `37d409044902fb5e4eb47aff5c543adb0dfd6a56e4e38ff723feb823bc8b522f`）。
 
 安装步骤：
 
@@ -83,7 +134,7 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 后端移植。KernelSU 模�
 
 ## 历史版本（已归档）
 
-- **v0.3.5 / v0.3.6（无线独占后端）**：AirDrop 传输期间普通 Wi-Fi 会断开，不支持与 Wi-Fi 共存，仅适配 OS4.0.5 等旧组合。已由当前支持 5 GHz STA + AWDL 共存的版本取代；归档源码在分支 `archive/v0.3.x-exclusive-wifi`，对应的旧 Release 已标注“已归档”。详见 [docs/ARCHIVE.md](docs/ARCHIVE.md)。
+- **v0.3.5 / v0.3.6（无线独占后端）**：AirDrop 传输期间普通 Wi-Fi 会断开，不支持与 Wi-Fi 共存，仅适配 OS4.0.5 等旧组合。已由当前支持 5 GHz STA + AWDL 共存的版本取代。归档源码在分支 `archive/v0.3.x-exclusive-wifi`，旧 Release 已转为草稿、不在公开 Releases 列表显示；固件获取工具已随当前版本发布。详见 [docs/ARCHIVE.md](docs/ARCHIVE.md)。
 
 ## 移植建议
 
