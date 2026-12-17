@@ -16,7 +16,7 @@ python package.py
 
 从 0.4.8-merged 起，`app/` 是采用 libxposed API 102 的合并模块源码（K90 AirDrop + MiAirDrop 5GHz），构建步骤、依赖与打包脚本见 [app/BUILDING.md](../app/BUILDING.md)。需要 JDK 17、Android platform android-36、build-tools 36.0.0、libxposed API 102 与 MiAirDrop 1.1.0 的 `classes.dex` / `libdexkit.so`。
 
-`app/build.py`、`app/stubs/`、`app/assets/xposed_init` 是 v0.3.6 旧版兼容 APK 的构建遗留，合并模块不再使用。签名私钥不在仓库；升级需沿用原 `org.annibale.xoscompat` 证书。
+v0.3.6 的 `app/build.py`、`app/stubs/`、`app/assets/xposed_init` 与 `app/res/values/arrays.xml` 已移除。签名私钥不在仓库；升级需沿用原 `org.annibale.xoscompat` 证书。
 
 ## XosBridge / native runner
 

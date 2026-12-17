@@ -60,7 +60,7 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 后端移植。KernelSU 模�
 
 | 目录 | 内容 |
 |---|---|
-| `app/` | 合并 LSPosed 模块源码（libxposed API 102）：K90 兼容钩子 + 内置 MiAirDrop 5GHz 入口（`META-INF/xposed/*`）。构建见 [app/BUILDING.md](app/BUILDING.md)。v0.3.6 的 `app/build.py`、`app/stubs/`、`app/assets/xposed_init` 为旧版遗留，合并模块不使用。 |
+| `app/` | 合并 LSPosed 模块源码（libxposed API 102）：K90 兼容钩子 + 内置 MiAirDrop 5GHz 入口（`META-INF/xposed/*`）。构建见 [app/BUILDING.md](app/BUILDING.md)。v0.3.6 的旧版 app 构建脚本、stubs 与 assets/xposed_init 已移除。 |
 | `module/` | KernelSU 校验、开机启动、监督进程、watcher（含常驻唤醒锁）、共存后端脚本与开放运行载荷 |
 | `driver/k90-wlan/` | MiCode annibale 基线合入当前移植补丁的完整 WLAN 源码 |
 | `driver/k90-wlan-current.patch` | 相对固定 MiCode 基线的移植补丁 |
