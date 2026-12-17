@@ -5,6 +5,7 @@ annibale-AirDrop 模块 v0.4.5-coex-4.0.7-keepawake（LSPosed 合并模块 v0.4.
 
 安装：
 公开 ZIP 不含三星固件。固件获取工具 ZIP 在 Releases 里（annibale-AirDrop-firmware-tools.zip）。先运行 python firmware/get_amss20.py --push，或把匹配哈希的 s24u-amss20.bin 放到 /sdcard/Download/。升级时自动复用旧模块中哈希匹配的固件；固件不匹配会在安装 APK 前中止。
+没有电脑时也可用手机 + Termux 获取：pkg install python、termux-setup-storage，下载工具 ZIP 后在 /sdcard/Download 解压并运行 sh fw/firmware/termux-get-firmware.sh，详细步骤见 README。
 若当前模块正在运行，先关闭接收、在 KernelSU / SukiSU 管理器禁用当前模块并重启回原厂 WLAN，再刷入新模块。
 在 KernelSU / SukiSU Ultra 管理器内安装 ZIP；重启后在 LSPosed 启用“K90 AirDrop”，作用域勾选小米互传（com.miui.mishare.connectivity）、com.android.bluetooth、com.xiaomi.bluetooth。无需再启用独立的 MiAirDrop 模块。
 仍装有独立 io.github.wxxsfxyzm.miairdrop.coex 时先卸载，避免同一 MiShare 进程里出现两份 CoexModule。

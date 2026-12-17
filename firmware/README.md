@@ -39,6 +39,20 @@ python firmware/get_amss20.py --file "D:\path\to\ezif.bin" --push
 37d409044902fb5e4eb47aff5c543adb0dfd6a56e4e38ff723feb823bc8b522f
 ```
 
+## 在手机上获取（Termux，不需要电脑）
+
+1. 从 F-Droid 安装 Termux，打开后运行 `pkg install python` 和 `termux-setup-storage`，按提示允许访问文件。
+2. 把 `annibale-AirDrop-firmware-tools.zip` 下载到手机的 Download 文件夹。
+3. 在 Termux 运行：
+
+   ```sh
+   cd /sdcard/Download
+   python -m zipfile -e annibale-AirDrop-firmware-tools.zip fw
+   sh fw/firmware/termux-get-firmware.sh
+   ```
+
+固件会保存到 `/sdcard/Download/s24u-amss20.bin`，之后在 KernelSU / SukiSU 里安装模块即可自动导入。脚本使用与电脑版相同的官方 FUS 获取和 SHA-256 校验，可以用 `-o 路径` 指定输出位置。
+
 ## 安装与升级
 
 退出 Apple 互传并等待普通 Wi-Fi 恢复，然后在 KernelSU / SukiSU 管理器刷入公开 ZIP。安装器依次检查兼容性、静态文件、外部固件和完整清单，最后才安装 APK。成功后重启，并在 LSPosed 激活 K90 AirDrop，作用域仅选小米互传。
