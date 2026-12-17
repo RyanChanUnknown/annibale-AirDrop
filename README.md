@@ -8,14 +8,13 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 移植。KernelSU 模块提�
 
 适用：REDMI K90，系统 **OS4.0.7.0.XPKCNXM**，小米互传 5.5.1_20261126_2148。手机需要已经用 KernelSU / SukiSU 获取 root，并装好 LSPosed 2.2.2 与 Zygisk Next 880。如果这些条件不满足，请先不要安装。
 
-### 第 1 步：下载两个文件
+### 第 1 步：下载模块
 
 打开本仓库的 [Releases](../../releases)，在最新版本里下载：
 
 - `annibale-AirDrop-KernelSU-v0.4.5-coex-4.0.7-keepawake.zip` —— 要刷入的模块
-- `annibale-AirDrop-firmware-tools.zip` —— 在电脑上用来下载固件的小工具
 
-同页还有一个 `K90-AirDrop-merged-v0.4.8.apk`，它已经包含在模块 ZIP 里，普通安装不用单独下载。
+固件相关的工具在第 2 步按所选方法再下载：`annibale-AirDrop-firmware-fetcher.apk`（App，推荐）或 `annibale-AirDrop-firmware-tools.zip`（电脑 / Termux 用）。同页的 `K90-AirDrop-merged-v0.4.8.apk` 已经包含在模块 ZIP 里，普通安装不用单独下载。
 
 ### 第 2 步：把固件送到手机（下面三种方法选一种，推荐方法 A）
 
@@ -117,7 +116,8 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 移植。KernelSU 模块提�
 
 - `annibale-AirDrop-KernelSU-v0.4.5-coex-4.0.7-keepawake.zip`：可直接交给 KernelSU / SukiSU 安装的模块，已集成合并 LSPosed APK，**不含外部固件**。
 - `K90-AirDrop-merged-v0.4.8.apk`：合并后的 LSPosed 模块（K90 AirDrop + MiAirDrop 5GHz），独立 APK 用于更新或开发，需要模块后端配合。
-- `annibale-AirDrop-firmware-tools.zip`：固件获取工具（不包含固件本身）。
+- `annibale-AirDrop-firmware-tools.zip`：固件获取工具（电脑 / Termux 用，不包含固件本身）。
+- `annibale-AirDrop-firmware-fetcher.apk`：「K90 固件获取」App（只在手机上从三星官方获取固件；不包含固件）。
 
 SHA-256 见 [SHA256SUMS.txt](SHA256SUMS.txt)。外部固件不在仓库和 Release 中分发；公开 ZIP 安装时会从已有安装或 `/sdcard/Download` 导入已校验的 S24 Ultra EZIF 固件（固定 SHA-256 `37d409044902fb5e4eb47aff5c543adb0dfd6a56e4e38ff723feb823bc8b522f`）。
 
