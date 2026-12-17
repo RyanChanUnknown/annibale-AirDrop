@@ -81,6 +81,10 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 后端移植。KernelSU 模�
 - 合并 APK 与独立 MiAirDrop 模块互斥，不要同时启用。
 - 合并 APK、KernelSU 模块与 `module/companion/Annibale-XOS-Compat.apk` 需配套更新，`files.sha256` 随包重算。
 
+## 历史版本（已归档）
+
+- **v0.3.5 / v0.3.6（无线独占后端）**：AirDrop 传输期间普通 Wi-Fi 会断开，不支持与 Wi-Fi 共存，仅适配 OS4.0.5 等旧组合。已由当前支持 5 GHz STA + AWDL 共存的版本取代；归档源码在分支 `archive/v0.3.x-exclusive-wifi`，对应的旧 Release 已标注“已归档”。详见 [docs/ARCHIVE.md](docs/ARCHIVE.md)。
+
 ## 移植建议
 
 [移植记录与建议](docs/PORTING.md) 记录了 Binder/SELinux 文件描述符、flock 继承、ABI 对齐、分享会话生命周期、未导出接收页和重复发现的 mDNS 出站网卡问题，并区分实测结论与后续建议。继续移植时，优先保证失败恢复，再扩展机型、共存和省电功能。
