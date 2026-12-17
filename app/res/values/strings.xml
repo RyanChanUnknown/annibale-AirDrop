@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="module_description">K90 AirDrop 整合 LSPosed 模块：内置 MiAirDrop 5GHz（接收开关跟随、5 GHz Wi-Fi 共存、接收页/亮屏处理）与 K90 兼容钩子（所有人模式保持、分享菜单 AirDrop、BLE/mDNS 兼容、Wi-Fi 状态兼容）</string>
+</resources>
