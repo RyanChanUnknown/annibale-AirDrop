@@ -179,6 +179,7 @@ final class FirmwareFetcher {
                 c.setRequestProperty("Authorization", authz());
                 c.setRequestProperty("User-Agent", UA);
                 c.setRequestProperty("Accept", "application/xml");
+                c.setRequestProperty("Accept-Encoding", "identity");
                 if (body != null && !body.isEmpty()) c.setRequestProperty("Content-Type", "application/xml");
                 c.setDoOutput(true);
                 try (OutputStream os = c.getOutputStream()) {
@@ -257,6 +258,7 @@ final class FirmwareFetcher {
                     c.setReadTimeout(120000);
                     c.setRequestProperty("Authorization", authz());
                     c.setRequestProperty("User-Agent", UA);
+                    c.setRequestProperty("Accept-Encoding", "identity");
                     c.setRequestProperty("Range", "bytes=" + a + "-" + b);
                     int code = c.getResponseCode();
                     if (code >= 400) throw new IOException("三星服务器返回 HTTP " + code + "（分段下载）");
