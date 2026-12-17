@@ -110,6 +110,15 @@ REDMI K90（`annibale`）原生小米互传 AirDrop 移植。KernelSU 模块提�
 
 完整约束见 [使用说明](docs/USAGE.zh-CN.txt) 和 [verify.sh](module/verify.sh)。其他系统、内核和机型尚未覆盖，检查失败时应重新适配。
 
+## 固件获取 App（手机端）
+
+「K90 固件获取」是一个独立的 Android 小应用（包名 `org.annibale.firmware`，Android 13 及以上）：只在手机上从三星官方 FUS 服务器读取约 5 MiB 数据，在本地解密还原并校验 SHA-256，然后保存到 `Download/s24u-amss20.bin`。
+
+- 应用内只带偏移配方（`assets/recipe.json`），不包含固件字节；只申请网络权限，不需要 root。
+- 下载 Releases 里的 `annibale-AirDrop-firmware-fetcher.apk`，打开后点“开始获取固件”即可。
+- 源码与构建说明：[tools/firmware-fetcher/README.md](tools/firmware-fetcher/README.md)。
+- 不用 App 时，也可以用同页的 `annibale-AirDrop-firmware-tools.zip` 在电脑或 Termux 上获取固件，说明见 [firmware/README.md](firmware/README.md)。
+
 ## 下载与安装（手动 / 开发）
 
 [Releases](../../releases) 提供：
